@@ -2,13 +2,13 @@
 
 Lit les JSON bruts (raw) sur S3, aplatit les stations, joint station_information,
 mesure les problèmes de qualité (nombre de lignes touchées) et écrit :
-  - silver/velib_status/      : une ligne par (instantané, station), Parquet
-  - silver/quality_report/    : rapport qualité, CSV
+  - table Iceberg polaris.velib_silver.station_status  (catalogue Polaris, labs 08-09)
+  - table Iceberg polaris.velib_silver.quality_report
+  - silver/quality_report/ : copie CSV du rapport qualité sur S3
 
-Usage dans le pod Onyxia :
-  spark-submit src/silver_clean.py
+Usage dans le pod Onyxia : bash src/run_silver.sh
 Options : --bucket user-xxx (défaut : $KUBERNETES_NAMESPACE)
-          --base s3a://... ou un dossier local (pour tester sans S3)
+          --base s3a://... ou un dossier local, --no-iceberg (tests hors Onyxia)
 """
 import argparse
 import configparser
@@ -46,12 +46,42 @@ def s3_conf_from_profile() -> dict:
     }
 
 
+ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0"
+
+
+def polaris_conf(bucket: str) -> dict:
+    """Catalogue REST Polaris, configuration du lab 09 (principal 'dev')."""
+    env = {}
+    for line in (Path.home() / ".polaris-credentials.env").read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            env[k.replace("export ", "").strip()] = v.strip().strip('"').strip("'")
+    return {
+        "spark.sql.extensions":
+            "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        "spark.sql.catalog.polaris": "org.apache.iceberg.spark.SparkCatalog",
+        "spark.sql.catalog.polaris.type": "rest",
+        "spark.sql.catalog.polaris.uri":
+            os.environ.get("POLARIS_URI", "http://polaris:8181") + "/api/catalog",
+        "spark.sql.catalog.polaris.warehouse": os.environ.get("POLARIS_CATALOG", bucket),
+        "spark.sql.catalog.polaris.credential": env["POLARIS_DEV_CREDENTIAL"],
+        "spark.sql.catalog.polaris.scope": "PRINCIPAL_ROLE:ALL",
+        # Pas de credential vending sur Ceph RGW : fichiers lus avec les clés S3A
+        "spark.sql.catalog.polaris.io-impl": "org.apache.iceberg.hadoop.HadoopFileIO",
+        "spark.hadoop.fs.s3.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+        "spark.hadoop.fs.s3a.endpoint.region": os.environ.get("AWS_REGION", "us-east-1"),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bucket", default=os.environ.get("KUBERNETES_NAMESPACE"))
     ap.add_argument("--base", default=None,
                     help="racine du projet (défaut : s3a://<bucket>/bigdata_project)")
+    ap.add_argument("--no-iceberg", action="store_true",
+                    help="n'écrit pas dans Polaris (tests hors Onyxia)")
     args = ap.parse_args()
+    use_iceberg = not args.no_iceberg
     base = args.base or f"s3a://{args.bucket}/bigdata_project"
     raw, silver = f"{base}/raw/velib", f"{base}/silver"
 
@@ -59,6 +89,9 @@ def main() -> None:
                .config("spark.sql.session.timeZone", "Europe/Paris"))
     if base.startswith("s3a://"):
         for k, v in s3_conf_from_profile().items():
+            builder = builder.config(k, v)
+    if use_iceberg:
+        for k, v in polaris_conf(args.bucket).items():
             builder = builder.config(k, v)
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
@@ -157,12 +190,21 @@ def main() -> None:
                          F.col("last_reported").cast("long").alias("last_reported"),
                          "age_last_reported_s", "is_valid",
                          *[f"q_{c}" for c in checks]))
-    silver_df.write.mode("overwrite").parquet(f"{silver}/velib_status")
-
     rep_df = spark.createDataFrame(
         [(k, int(v or 0), round(100 * int(v or 0) / max(n_rows, 1), 2)) for k, v in report.items()],
         ["controle", "nb_lignes", "pct_lignes"])
     rep_df.coalesce(1).write.mode("overwrite").option("header", True).csv(f"{silver}/quality_report")
+
+    if use_iceberg:
+        # Tables Iceberg déclarées dans Polaris : lisibles ensuite par Trino (gold)
+        spark.sql("CREATE NAMESPACE IF NOT EXISTS polaris.velib_silver")
+        spark.sql("CREATE NAMESPACE IF NOT EXISTS polaris.velib_gold")
+        silver_df.writeTo("polaris.velib_silver.station_status").using("iceberg").createOrReplace()
+        rep_df.writeTo("polaris.velib_silver.quality_report").using("iceberg").createOrReplace()
+        silver_table = "polaris.velib_silver.station_status"
+    else:
+        silver_df.write.mode("overwrite").parquet(f"{silver}/velib_status")
+        silver_table = None
 
     # ---------- 5. Trace d'exécution ----------
     print(f"\nInstantanés lus : {n_files} | lignes station_status : {n_rows} | "
@@ -170,7 +212,13 @@ def main() -> None:
     print("\n--- Rapport qualité (lignes concernées) ---")
     rep_df.show(truncate=False)
     print("--- Lignes par instantané (silver) ---")
-    (spark.read.parquet(f"{silver}/velib_status")
+    written = (spark.table(silver_table) if silver_table
+               else spark.read.parquet(f"{silver}/velib_status"))
+    if silver_table:
+        print(f"Table Iceberg : {silver_table}")
+        spark.sql(f"SELECT snapshot_id, operation, committed_at "
+                  f"FROM {silver_table}.snapshots").show(truncate=False)
+    (written
      .groupBy("snapshot_id").agg(F.count("*").alias("lignes"),
                                  F.sum(F.col("is_valid").cast("int")).alias("valides"))
      .orderBy("snapshot_id").show(truncate=False))
