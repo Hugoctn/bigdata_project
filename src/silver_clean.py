@@ -19,7 +19,11 @@ from pathlib import Path
 
 from pyspark.sql import SparkSession, functions as F
 
-STALE_SECONDS = 3600  # last_reported plus vieux qu'1 h avant l'instantané = station "muette"
+# last_reported : une station sans mouvement ne remonte rien. La nuit, ~400 stations
+# en service ont un last_reported de 1 à 6 h (mesuré le 08/12 à 23 h) : ce n'est pas
+# une panne. On n'exclut que les stations muettes depuis plus de 24 h (~20 par relevé).
+QUIET_SECONDS = 3600        # indicateur seulement (non exclu)
+STALE_SECONDS = 24 * 3600   # station considérée hors service
 
 
 def s3_conf_from_profile() -> dict:
@@ -153,7 +157,8 @@ def main() -> None:
         "station_non_installee": F.col("is_installed") != 1,
         "location_impossible": F.col("is_renting") != 1,
         "retour_impossible": F.col("is_returning") != 1,
-        "last_reported_plus_1h": F.col("age_last_reported_s") > STALE_SECONDS,
+        "last_reported_plus_1h_info": F.col("age_last_reported_s") > QUIET_SECONDS,
+        "last_reported_plus_24h": F.col("age_last_reported_s") > STALE_SECONDS,
         "valeur_negative": (F.col("num_bikes_available") < 0) | (F.col("num_docks_available") < 0),
         "meca_plus_elec_different_du_total":
             (F.col("mechanical") + F.col("ebike")) != F.col("num_bikes_available"),
@@ -171,7 +176,7 @@ def main() -> None:
 
     # Ligne exploitable pour l'analyse : station en service, qui remonte des infos,
     # présente dans le référentiel, et chiffres cohérents.
-    exclude = ["station_non_installee", "location_impossible", "last_reported_plus_1h",
+    exclude = ["station_non_installee", "location_impossible", "last_reported_plus_24h",
                "absente_de_station_information", "capacite_nulle", "valeur_negative"]
     joined = joined.withColumn(
         "is_valid", ~F.greatest(*[F.col(f"q_{c}") for c in exclude]))
