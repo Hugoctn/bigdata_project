@@ -22,7 +22,8 @@ GOLD = f"{CATALOG}.velib_gold"
 
 conn = trino.dbapi.connect(
     host=os.environ.get("TRINO_HOST", "trino"),
-    port=int(os.environ.get("TRINO_PORT", "8080")),
+    # Kubernetes injecte TRINO_PORT=tcp://<ip>:8080 (service "trino") : on garde le n° final
+    port=int(os.environ.get("TRINO_PORT", "8080").rsplit(":", 1)[-1]),
     user=os.environ.get("TRINO_USER", os.environ.get("KUBERNETES_NAMESPACE", "onyxia")),
     http_scheme="http",
     catalog=CATALOG,
@@ -74,8 +75,8 @@ SELECT
   count(*)                                         AS stations_valides,
   count_if(num_bikes_available = 0)                AS stations_vides,
   count_if(num_docks_available = 0)                AS stations_pleines,
-  round(100.0 * count_if(num_bikes_available = 0) / count(*), 2) AS pct_vides,
-  round(100.0 * count_if(num_docks_available = 0) / count(*), 2) AS pct_pleines,
+  round(CAST(100.0 * count_if(num_bikes_available = 0) AS double) / count(*), 2) AS pct_vides,
+  round(CAST(100.0 * count_if(num_docks_available = 0) AS double) / count(*), 2) AS pct_pleines,
   sum(num_bikes_available)                         AS velos_dispo,
   sum(mechanical)                                  AS velos_mecaniques,
   sum(ebike)                                       AS velos_electriques
@@ -96,8 +97,8 @@ SELECT
   count(*)                                    AS nb_instantanes,
   count_if(num_bikes_available = 0)           AS nb_fois_vide,
   count_if(num_docks_available = 0)           AS nb_fois_pleine,
-  round(100.0 * count_if(num_bikes_available = 0) / count(*), 1) AS pct_vide,
-  round(100.0 * count_if(num_docks_available = 0) / count(*), 1) AS pct_pleine,
+  round(CAST(100.0 * count_if(num_bikes_available = 0) AS double) / count(*), 1) AS pct_vide,
+  round(CAST(100.0 * count_if(num_docks_available = 0) AS double) / count(*), 1) AS pct_pleine,
   round(avg(num_bikes_available), 1)          AS velos_moyens
 FROM {SILVER}
 WHERE is_valid
