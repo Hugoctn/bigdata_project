@@ -12,7 +12,7 @@ if [ ! -f "$JAR" ]; then
   curl -fL -o "$JAR" "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.11.0/iceberg-spark-runtime-4.1_2.13-1.11.0.jar"
 fi
 spark-submit --master "local[2]" \
-  --driver-memory 448m \
+  --driver-memory 512m \
   --jars "$JAR" \
   --conf "spark.driver.extraJavaOptions=-XX:+UseSerialGC -XX:MaxMetaspaceSize=256m" \
   --conf spark.sql.shuffle.partitions=4 \
