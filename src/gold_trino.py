@@ -65,9 +65,8 @@ print(sql(f"SELECT count(*) AS lignes_silver, count_if(is_valid) AS valides, "
           f"count(DISTINCT snapshot_id) AS instantanes FROM {SILVER}").to_string(index=False))
 
 print("\nConstruction des tables gold :")
-timed("DROP resume_creneau", f"DROP TABLE IF EXISTS {GOLD}.resume_creneau")
-timed("CTAS resume_creneau", f"""
-CREATE TABLE {GOLD}.resume_creneau AS
+timed("CREATE OR REPLACE resume_creneau", f"""
+CREATE OR REPLACE TABLE {GOLD}.resume_creneau AS
 SELECT
   snapshot_id,
   snapshot_ts,
@@ -84,9 +83,8 @@ FROM {SILVER}
 WHERE is_valid
 GROUP BY snapshot_id, snapshot_ts""")
 
-timed("DROP stations_extremes", f"DROP TABLE IF EXISTS {GOLD}.stations_extremes")
-timed("CTAS stations_extremes", f"""
-CREATE TABLE {GOLD}.stations_extremes AS
+timed("CREATE OR REPLACE stations_extremes", f"""
+CREATE OR REPLACE TABLE {GOLD}.stations_extremes AS
 SELECT
   station_id,
   station_code,
