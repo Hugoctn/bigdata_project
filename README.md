@@ -47,6 +47,8 @@ python src/verify_pandas.py
 ```
 **Pour reproduire avec nos données**, au lieu de l'étape 2, copier nos relevés dans `data/raw/` : `aws s3 --profile default sync s3://user-l-pommier-ece/bigdata_project/raw/velib/ data/raw/`. Ce bucket est privé : utiliser des URL présignées (`aws s3 presign`), ou déposer les fichiers dans votre propre bucket et passer `--bucket <votre_bucket>` à `run_silver.sh`.
 
+Les données brutes utilisées sont aussi dans le dépôt (`data/raw/`) : `verify_pandas.py` peut les relire directement, et `bash src/upload_raw_to_s3.sh` les dépose dans votre propre bucket.
+
 **Relance** : toutes les étapes sont rejouables. La collecte ajoute un relevé horodaté, et silver et gold remplacent leurs tables (`createOrReplace` et `CREATE OR REPLACE TABLE`), Iceberg gardant l'historique des snapshots. En cas d'erreur `ExpiredToken`, `InvalidAccessKeyId` ou `Killed`, voir `refresh_credentials.sh` et les limites décrites dans le rapport (pod limité à 2 Go, Spark en mode local).
 
 Preuves d'exécution : dossier `evidence/` (captures 01 à 06).
